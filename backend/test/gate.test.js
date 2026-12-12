@@ -220,6 +220,42 @@ describe("approval flow", () => {
 });
 
 describe("API hardening", () => {
+  it("returns stable API response shapes for executed, denied, pending, and invalid requests", async () => {
+    fs.writeFileSync(path.join(ws, "response.txt"), "hello\n");
+    const executed = await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: "response.txt" });
+    assert.equal(executed.status, 200);
+    assert.equal(executed.json.status, "executed");
+    assert.match(executed.json.request_id, /^[0-9a-f]{32}$/);
+    assert.equal(executed.json.result.content, "hello\n");
+    assert.equal(typeof executed.json.result.truncated, "boolean");
+
+    const denied = await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: "../../outside" });
+    assert.equal(denied.status, 200);
+    assert.equal(denied.json.status, "denied");
+    assert.ok(Array.isArray(denied.json.reasons) && denied.json.reasons.length > 0);
+    assert.equal(typeof denied.json.risk.max_score, "number");
+
+    const pending = await http_("POST", "/api/agent/call", AGENT, {
+      tool: "write_file", path: "response.sql", content: "DROP TABLE users;\n",
+    });
+    assert.equal(pending.status, 200);
+    assert.equal(pending.json.status, "pending_approval");
+    assert.match(pending.json.request_id, /^[a-f0-9]{32}$/);
+    assert.equal(typeof pending.json.expires_in, "number");
+    const queued = (await admin("GET", "/api/admin/pending")).json.pending.find((r) => r.id === pending.json.request_id);
+    assert.ok(queued);
+    assert.equal(queued.params, undefined);
+
+    const invalid = await http_("POST", "/api/agent/call", AGENT, {
+      tool: "read_file", path: "response.txt", unexpected: true,
+    });
+    assert.equal(invalid.status, 422);
+    assert.equal(typeof invalid.json.detail, "string");
+    const missing = await http_("GET", "/api/agent/requests/not-a-request", AGENT);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.json.detail, "unknown request");
+  });
+
   it("rejects unknown fields and bad session ids", async () => {
     assert.equal((await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: "x", sneaky: 1 })).status, 422);
     assert.equal((await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: "x", session_id: "../x" })).status, 422);
@@ -298,5 +334,37 @@ describe("audit ledger", () => {
     const bad = (await admin("GET", "/api/admin/audit/verify")).json;
     assert.equal(bad.ok, false);                                  // ...the chain catches it
     assert.equal(bad.broken_at_id, collection.docs[1].seq);
+  });
+
+  it("retries a duplicate sequence and preserves a valid hash chain", async () => {
+    const { AuditLedger, GENESIS } = await import("../src/audit.js");
+    const { canon, sha256 } = await import("../src/util.js");
+    const raced = new (class extends FakeCollection {
+      collide = true;
+      async insertOne(doc) {
+        if (this.collide) {
+          this.collide = false;
+          const competitor = { ...doc, request_id: "concurrent-writer" };
+          const payload = Object.fromEntries(
+            ["seq", "ts", "session_id", "request_id", "tool", "action", "content_sha256", "risk_json", "decision", "reason", "actor"]
+              .map((key) => [key, competitor[key]])
+          );
+          competitor.row_hash = sha256(competitor.prev_hash + canon(payload));
+          this.docs.push(competitor);
+          throw Object.assign(new Error("E11000 duplicate key"), { code: 11000 });
+        }
+        return super.insertOne(doc);
+      }
+    })();
+    const retryLedger = new AuditLedger(raced);
+    const result = await retryLedger.append({
+      session_id: "race", request_id: "retry", tool: "read_file", action: "read x",
+      content_sha256: "-", risk: {}, decision: "EXECUTED", reason: "ok", actor: "agent",
+    });
+    assert.equal(raced.docs.length, 2);
+    assert.equal(raced.docs[0].prev_hash, GENESIS);
+    assert.equal(raced.docs[1].seq, result.id);
+    assert.notEqual(raced.docs[1].request_id, "concurrent-writer");
+    assert.equal((await retryLedger.verify()).ok, true);
   });
 });
