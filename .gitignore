@@ -1,0 +1,6 @@
+backend/.env
+workspace/*
+!workspace/.gitkeep
+!workspace/README.md
+node_modules/
+frontend/dist/

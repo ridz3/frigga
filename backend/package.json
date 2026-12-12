@@ -1,0 +1,21 @@
+{
+  "name": "agentgate-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AgentGate: pre-execution policy and blast-radius firewall for coding agents (Express + MongoDB)",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "init": "node scripts/initEnv.js",
+    "demo": "node scripts/demoAgent.js",
+    "test": "node --test test/gate.test.js"
+  },
+  "dependencies": {
+    "diff": "^5.2.0",
+    "express": "^4.21.2",
+    "mongodb": "^6.12.0",
+    "zod": "^3.24.1"
+  }
+}

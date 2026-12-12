@@ -1,0 +1,37 @@
+{
+  "version": "1.0",
+  "description": "Deterministic AgentGate policy. Loaded read-only at startup; its SHA-256 is re-checked on every call and any change fails closed (all actions denied).",
+  "hard_deny_binaries": [
+    "sudo", "su", "runas", "doas", "format", "mkfs", "dd", "shutdown", "reboot", "halt", "poweroff",
+    "reg", "regedit", "netsh", "schtasks", "sc", "takeown", "icacls", "chown", "chgrp",
+    "nc", "ncat", "netcat", "telnet", "socat", "nmap", "wsl",
+    "powershell", "pwsh", "cmd", "bash", "sh", "zsh", "fish", "dash", "ksh", "csh",
+    "eval", "iex", "certutil", "bitsadmin", "mshta", "rundll32", "regsvr32", "wscript", "cscript",
+    "env", "printenv", "set", "ln", "mklink", "mount", "umount", "crontab", "at",
+    "systemctl", "service", "launchctl", "ssh", "scp", "sftp", "ftp", "rsync", "osascript"
+  ],
+  "interpreters": ["python", "py", "node", "deno", "bun", "ruby", "perl", "php"],
+  "allow_binaries": [
+    "python", "py", "pip", "pip3", "pytest", "git", "node", "npm", "npx", "pnpm", "yarn",
+    "ruff", "black", "mypy", "tsc", "eslint", "prettier", "cargo", "go",
+    "ls", "cat", "head", "tail", "wc", "grep", "find", "tree", "where", "findstr",
+    "sort", "uniq", "diff", "pwd", "mkdir", "touch", "cp", "echo"
+  ],
+  "approval_binaries": [
+    "rm", "rmdir", "del", "erase", "rd", "remove-item", "mv", "move", "kill", "taskkill", "chmod",
+    "curl", "wget", "docker", "podman", "kubectl", "helm", "terraform", "aws", "gcloud", "az"
+  ],
+  "infra_binaries": ["docker", "podman", "kubectl", "helm", "terraform", "aws", "gcloud", "az"],
+  "network_binaries": ["pip", "pip3", "npm", "npx", "pnpm", "yarn", "curl", "wget", "git", "cargo", "go"],
+  "egress_allowlist": [
+    "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
+    "github.com", "crates.io", "static.crates.io", "index.crates.io", "proxy.golang.org"
+  ],
+  "dangerous_flags": {
+    "find": ["-exec", "-execdir", "-delete", "-ok", "-fprint"],
+    "curl": ["-d", "--data", "--data-binary", "--data-raw", "--data-urlencode", "-F", "--form",
+             "-T", "--upload-file", "-K", "--config"],
+    "wget": ["--post-data", "--post-file", "--body-file", "--execute"]
+  },
+  "limits": {"max_command_chars": 4000, "max_write_bytes": 500000, "max_read_bytes": 200000}
+}
