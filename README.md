@@ -105,12 +105,7 @@ flowchart LR
 
 ```
 agentgate/
-├── backend/        Express API, gate pipeline, scorer, executor, MongoDB ledger, tests
-├── frontend/       React + Vite approval console
-├── mcp-server/     MCP stdio wrapper for agents
-├── workspace/      the ONLY folder the agent can read or write
-├── SECURITY.md     threat model and honest limitations
-└── package.json    root convenience scripts
+
 ```
 
 ---
@@ -139,7 +134,7 @@ Optional but recommended, make the ledger append-only at the database level:
 mongosh --file backend/scripts/mongo-append-only.js
 ```
 
----
+
 
 ## Running the application
 

@@ -35,7 +35,7 @@ const body = {
   content: z.string().max(500_000).nullish(), overwrite: z.boolean().default(false),
 };
 const AgentCall = z.object({ session_id: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/).default("default"), tool: Tool, ...body }).strict();
-const Simulate = z.object({ tool: Tool, ...body }).strict();
+const Simulate = z.object({ tool: Tool, ...body, dry_run: z.boolean().default(false) }).strict();
 const Decide = z.object({ action: z.enum(["approve", "deny"]), payload_sha256: z.string().regex(/^[0-9a-f]{64}$/), note: z.string().max(300).default("") }).strict();
 
 function parse(schema, data) {
@@ -101,7 +101,8 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
     return [status, result];
   };
 
-  const decisionJson = (d) => ({ decision: d.decision, reasons: d.reasons, risk: d.risk, trace: d.trace, display: d.display, payload_sha256: d.payload_sha256 });
+  const decisionJson = (d) => ({ decision: d.decision, reasons: d.reasons, risk: d.risk, trace: d.trace,
+    display: d.display, payload_sha256: d.payload_sha256, ...(d.dry_run ? { dry_run: true } : {}) });
   const toParams = (b) => ({ command: b.command ?? null, path: b.path ?? null, content: b.content ?? null, overwrite: b.overwrite });
 
   // ------------------------------------------------------------------ public
@@ -124,6 +125,7 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
         reqItem = store.add({ session_id: call.session_id, tool: call.tool, params, payload_sha256: d.payload_sha256,
           display: d.display, risk: d.risk, reasons: d.reasons, trace: d.trace });
       } catch { throw httpError(503, "approval queue is full"); }
+      await flushExpired();
       await log(reqItem.id, call.session_id, call.tool, d.action, d.payload_sha256, d.risk, "PENDING_APPROVAL", reason, "policy");
       return res.json({ request_id: reqItem.id, status: "pending_approval", reasons: d.reasons, risk: d.risk, expires_in: config.APPROVAL_TTL_SECONDS });
     }
@@ -197,10 +199,7 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
   }));
 
   app.post("/api/admin/simulate", adminAuth, wrap(async (req, res) => {
-    const b = parse(Simulate, req.body);   // dry run: runs the whole pipeline, executes nothing
-    const d = await gate.evaluateWithSemanticRisk(b.tool, toParams(b));
-    await log(crypto.randomUUID().replaceAll("-", ""), "simulator", b.tool, d.action, d.payload_sha256, d.risk,
-      `SIM_${d.decision}`, d.reasons.join("; ") || "all stages passed", "human");
+
     res.json(decisionJson(d));
   }));
 

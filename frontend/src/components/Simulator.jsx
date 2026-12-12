@@ -24,7 +24,7 @@ export default function Simulator({ threshold }) {
 
   const run = async (f = form) => {
     setBusy(true); setErr("");
-    const body = { tool: f.tool, overwrite: !!f.overwrite };
+    const body = { tool: f.tool, overwrite: !!f.overwrite, dry_run: true };
     if (f.tool === "run_command") body.command = f.command || "";
     else { body.path = f.path || ""; if (f.tool === "write_file") body.content = f.content || ""; }
     try { setRes(await api("/admin/simulate", { method: "POST", body })); }
@@ -37,7 +37,7 @@ export default function Simulator({ threshold }) {
     <div className="split sim">
       <section className="pane">
         <h2>Try an action</h2>
-        <p className="muted">A dry run through every stage. Nothing is executed or written, and the attempt is logged as a simulation.</p>
+        <p className="muted">Evaluates every policy stage without executing, writing, or adding an audit entry.</p>
         <div className="chips" role="group" aria-label="Examples">
           {PRESETS.map((p) => <button key={p.name} className="chip" onClick={() => preset(p)}>{p.name}</button>)}
         </div>
@@ -83,14 +83,10 @@ export default function Simulator({ threshold }) {
               {res.reasons.length
                 ? <ul className="reasons">{res.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
                 : <p>Every stage passed. This action would run immediately.</p>}
-              <TraceStrip trace={res.trace} />
+              <TraceStrip trace={res.trace} details />
             </section>
-            {res.decision !== "DENY" && (
-              <>
-                <section><h3>What would run</h3><ActionPreview tool={form.tool} display={res.display} /></section>
-                <section><h3>Blast radius</h3><RiskBars risk={res.risk} threshold={threshold} /><Findings risk={res.risk} /></section>
-              </>
-            )}
+            <section><h3>What would run</h3><ActionPreview tool={form.tool} display={res.display} /></section>
+            <section><h3>Blast radius</h3><RiskBars risk={res.risk} threshold={threshold} /><Findings risk={res.risk} /></section>
           </article>
         )}
       </section>

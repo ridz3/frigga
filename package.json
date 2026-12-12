@@ -9,6 +9,7 @@
     "backend": "npm start --prefix backend",
     "frontend": "npm run dev --prefix frontend",
     "demo": "npm run demo --prefix backend",
+    "mcp": "npm start --prefix mcp-server",
     "test": "npm test --prefix backend"
   }
 }

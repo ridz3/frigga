@@ -30,11 +30,26 @@ class Ev {
   deny(stage, reason) { this.denies.push(reason); this.trace.push({ stage, outcome: "deny", detail: reason }); }
   needApproval(stage, reason) { this.approvals.push(reason); this.trace.push({ stage, outcome: "approval", detail: reason }); }
   stage(name, fn) {
-    if (this.denies.length) { this.trace.push({ stage: name, outcome: "skipped", detail: "" }); return; }
-    const d = this.denies.length, a = this.approvals.length;
+    if (this.denies.length) {
+      this.trace.push({ stage: name, outcome: "skipped", detail: `Not evaluated because an earlier stage denied the action: ${this.denies[0]}` });
+      return;
+    }
+    const d = this.denies.length, a = this.approvals.length, t = this.trace.length;
     fn();
-    if (this.denies.length === d && this.approvals.length === a) this.trace.push({ stage: name, outcome: "pass", detail: "" });
+    if (this.denies.length === d && this.approvals.length === a) {
+      this.trace.push({ stage: name, outcome: "pass", detail: "All checks passed" });
+    }
   }
+}
+
+function addRiskDetail(ev) {
+  const stage = ev.trace.findLast((entry) => entry.stage === S4);
+  if (!stage || stage.outcome === "skipped") return;
+  const axes = scorer.AXES.map((axis) => `${axis}=${ev.risk.axes[axis]}`).join(", ");
+  const findings = ev.risk.findings.length
+    ? ev.risk.findings.map((finding) => `${finding.rule}:${finding.score}`).join(", ")
+    : "no findings";
+  stage.detail = `Risk ${ev.risk.max_score}/10; ${axes}; ${findings}`;
 }
 
 function hostOf(token) {
@@ -59,7 +74,9 @@ function finish(ev, { display, action, payload, plan }) {
     }
     decision = reasons.length ? "REQUIRE_APPROVAL" : "ALLOW";
   }
-  ev.trace.push({ stage: S5, outcome: decision.toLowerCase(), detail: "" });
+  const riskDetail = scorer.AXES.map((axis) => `${axis}=${ev.risk.axes[axis]}`).join(", ");
+  const decisionDetail = reasons.length ? reasons.join("; ") : "all stages passed";
+  ev.trace.push({ stage: S5, outcome: decision.toLowerCase(), detail: `${decisionDetail}; risk ${ev.risk.max_score}/10 (${riskDetail})` });
   return { decision, reasons, risk: ev.risk, trace: ev.trace, display, action, payload_sha256: sha256(canon(payload)),
     plan: decision === "DENY" ? null : plan };
 }
@@ -67,7 +84,7 @@ function finish(ev, { display, action, payload, plan }) {
 // ------------------------------------------------------------------ run_command
 function evalCommand(raw, pol) {
   const ev = new Ev();
-  const st = { script_findings: [], file_hashes: {}, paths: [], network: false, req_unpinned: null, eff: null, parsed: null, exe: null };
+  const st = { script_findings: [], file_hashes: {}, paths: [], network: false, req_unpinned: null, eff: null, parsed: null, exe: null, exe_hash: null };
   const interp = new Set(pol.interpreters);
 
   const s1 = () => {
@@ -94,6 +111,7 @@ function evalCommand(raw, pol) {
     const ext = exe.slice(exe.lastIndexOf(".")).toLowerCase();
     if ([".ps1", ".vbs", ".wsf", ".msi", ".scr", ".lnk"].includes(ext)) return ev.deny(S1, `launching '${ext}' files is not allowed`);
     st.exe = exe;
+    if (parsed.pathQualified) st.exe_hash = sha256(fs.readFileSync(exe));
     const args = parsed.argv.slice(1);
     if ([".bat", ".cmd"].includes(ext) && args.some((a) => BAD_ARG.test(a))) {
       return ev.deny(S1, "argument contains characters unsafe for a batch launcher");
@@ -163,6 +181,7 @@ function evalCommand(raw, pol) {
           try { sp = resolvePath(script); } catch { /* not a path */ }
           if (sp && fs.existsSync(sp) && fs.statSync(sp).isFile() && fs.statSync(sp).size <= 1_000_000) {
             const data = fs.readFileSync(sp);
+            st.paths.push(sp);
             st.file_hashes[sp] = sha256(data);
             st.script_findings.push(...scorer.scoreScript(data.toString("utf8"), `script ${rel(sp)}`));
             if (WRITTEN_FILES.has(norm(sp))) ev.needApproval(S3, "executes a file the agent wrote earlier in this session");
@@ -181,7 +200,8 @@ function evalCommand(raw, pol) {
       const rest = low.slice(i + 1);
       if (rest.some((a) => /^--(upload-pack|receive-pack|exec)/.test(a))) ev.deny(S3, "git helper-program flags are not permitted");
       if (sub === "push") {
-        if (rest.some((a) => ["--force", "-f", "--force-with-lease", "--mirror", "--delete", "-d", "--prune"].includes(a) || a.startsWith("+"))) {
+        const destructive = ["--force", "--force-with-lease", "--mirror", "--delete", "--prune"];
+        if (rest.some((a) => ["-f", "-d"].includes(a) || destructive.some((flag) => a === flag || a.startsWith(flag + "=")) || a.startsWith("+"))) {
           ev.deny(S3, "force/destructive git push is not permitted");
         } else ev.needApproval(S3, "publishes commits to a remote");
       } else if (sub === "config") {
@@ -193,6 +213,12 @@ function evalCommand(raw, pol) {
       if (rest.includes("--no-verify")) ev.needApproval(S3, "bypasses git hooks");
     }
     if (["npm", "pnpm", "yarn"].includes(effB) && NPM_FORBIDDEN.has(sub)) ev.deny(S3, `'${effB} ${sub}' is not permitted`);
+    if (["npm", "pnpm", "yarn"].includes(effB)) {
+      const readOnly = ["view", "info", "search", "ls", "list", "root", "prefix", "whoami"].includes(sub) ||
+        (sub === "config" && ["get", "list"].includes(low[1])) ||
+        (args.length === 1 && ["--version", "-v"].includes(low[0]));
+      if (!readOnly) ev.needApproval(S3, "package-manager commands may run project scripts or dependency lifecycle hooks");
+    }
     if (effB === "pip" && effArgs.some((a) => a.toLowerCase().startsWith("--trusted-host"))) ev.deny(S3, "pip --trusted-host disables TLS checks");
     if (effB === "pip" && sub === "install") {
       const fl = effArgs.map((x) => x.toLowerCase());
@@ -225,17 +251,19 @@ function evalCommand(raw, pol) {
   };
 
   ev.stage(S1, s1); ev.stage(S2, s2); ev.stage(S3, s3); ev.stage(S4, s4);
+  addRiskDetail(ev);
 
   const { parsed, exe } = st;
   const redacted = typeof raw === "string" ? secrets.redact(raw) : "";
   const plan = parsed && exe && !ev.denies.length
     ? { tool: "run_command", exe, argv0: parsed.argv[0], args: parsed.argv.slice(1), network: st.network,
-        arg_paths: st.paths, file_hashes: st.file_hashes }
+        arg_paths: st.paths, file_hashes: st.file_hashes, executable_sha256: st.exe_hash }
     : null;
   return finish(ev, {
     display: { command: redacted, executable: exe ?? null, network: st.network, working_directory: "." },
     action: redacted,
-    payload: { tool: "run_command", exe: exe ?? null, args: parsed ? parsed.argv.slice(1) : [], network: st.network, paths: st.paths, hashes: st.file_hashes },
+    payload: { tool: "run_command", exe: exe ?? null, executable_sha256: st.exe_hash, args: parsed ? parsed.argv.slice(1) : [],
+      network: st.network, paths: st.paths, hashes: st.file_hashes },
     plan,
   });
 }
@@ -279,6 +307,7 @@ function evalWrite(params, pol) {
     st.diff = diff; st.new_file = old === null;
   };
   ev.stage(S1, s1); ev.stage(S2, s2); ev.stage(S3, s3); ev.stage(S4, s4);
+  addRiskDetail(ev);
 
   const p = st.p;
   const bytes = typeof content === "string" ? Buffer.byteLength(content, "utf8") : 0;
@@ -307,6 +336,7 @@ function evalRead(params) {
     if (!fs.existsSync(st.p) || !fs.statSync(st.p).isFile()) ev.deny(S3, "file does not exist or is not a regular file");
   };
   ev.stage(S1, s1); ev.stage(S2, s2); ev.stage(S3, s3); ev.stage(S4, () => {});
+  addRiskDetail(ev);
   const p = st.p;
   const shown = p ? rel(p) : secrets.redact(String(rawPath)).slice(0, 200);
   return finish(ev, { display: { path: shown }, action: `read_file ${shown}`, payload: { tool: "read_file", path: p ?? null },
@@ -314,13 +344,16 @@ function evalRead(params) {
 }
 
 // ------------------------------------------------------------------ public API
-export function evaluate(tool, params) {
+export function evaluate(tool, params, { dry_run = false } = {}) {
   try {
     const pol = getPolicy();
-    if (tool === "run_command") return evalCommand(params.command, pol);
-    if (tool === "write_file") return evalWrite(params, pol);
-    if (tool === "read_file") return evalRead(params);
-    throw new Error("unknown tool");
+    let result;
+    if (tool === "run_command") result = evalCommand(params.command, pol);
+    else if (tool === "write_file") result = evalWrite(params, pol);
+    else if (tool === "read_file") result = evalRead(params);
+    else throw new Error("unknown tool");
+    if (dry_run) result.dry_run = true;
+    return result;
   } catch (e) {   // fail closed
     const reason = e instanceof PolicyTampered ? e.message : `internal error (${e?.name ?? "Error"}); failing closed`;
     return { decision: "DENY", reasons: [reason], risk: emptyRisk(), trace: [{ stage: S5, outcome: "deny", detail: reason }],
@@ -359,6 +392,17 @@ function revalidate(plan) {
     if (plan.argv0 && !/[\\/]/.test(plan.argv0)) {
       const now = executor.resolveExecutable(plan.argv0);
       if (!now || norm(now) !== norm(plan.exe)) throw new ExecError("executable changed since it was reviewed");
+    } else if (plan.executable_sha256) {
+      try {
+        const current = resolvePath(plan.exe);
+        if (norm(current) !== norm(plan.exe) || !fs.statSync(current).isFile() ||
+            sha256(fs.readFileSync(current)) !== plan.executable_sha256) {
+          throw new ExecError("executable changed since it was reviewed");
+        }
+      } catch (e) {
+        if (e instanceof ExecError) throw e;
+        throw new ExecError("executable changed since it was reviewed");
+      }
     }
     for (const p of plan.arg_paths) {
       let r;
@@ -366,7 +410,12 @@ function revalidate(plan) {
       if (norm(r) !== norm(p) || TIER0.has(pathClass(r))) throw new ExecError("path changed since it was reviewed");
     }
     for (const [p, digest] of Object.entries(plan.file_hashes)) {
-      if (sha256(fs.readFileSync(p)) !== digest) throw new ExecError("script changed since it was reviewed (TOCTOU guard)");
+      try {
+        if (sha256(fs.readFileSync(p)) !== digest) throw new ExecError("script changed since it was reviewed (TOCTOU guard)");
+      } catch (e) {
+        if (e instanceof ExecError) throw e;
+        throw new ExecError("script changed since it was reviewed (TOCTOU guard)");
+      }
     }
   } else if (plan.path) {
     let r;

@@ -97,10 +97,71 @@ describe("commands", () => {
     assert.equal((await call("run_command", { command: "git push --force origin main" })).status, "denied");
     assert.equal((await call("run_command", { command: "git -c core.sshCommand=x status" })).status, "denied");
   });
+  it("denies destructive Git push options with attached values", async () => {
+    for (const command of [
+      "git push --force-with-lease=main origin main",
+      "git push --delete=origin old-branch",
+      "git push --mirror=origin",
+      "git push +main:main origin",
+    ]) {
+      assert.equal((await call("run_command", { command })).status, "denied", command);
+    }
+  });
+  it("requires approval before package scripts and lifecycle hooks can run", async () => {
+    for (const command of ["npm test", "npm run build", "npm install"]) {
+      const r = await admin("POST", "/api/admin/simulate", { tool: "run_command", command });
+      assert.equal(r.json.decision, "REQUIRE_APPROVAL", command);
+    }
+  });
   it("unpinned install needs approval", async () => assert.equal((await call("run_command", { command: "pip install requests" })).status, "pending_approval"));
   it("agent-written scripts need approval to run", async () => {
     await call("write_file", { path: "tool.js", content: "console.log('x')\n" });
     assert.equal((await call("run_command", { command: "node tool.js" })).status, "pending_approval");
+  });
+});
+
+describe("command plan revalidation", () => {
+  it("binds workspace executables to the reviewed file contents", async () => {
+    const target = path.join(ws, "local-tool");
+    fs.writeFileSync(target, "original executable\n");
+    const gate = await import("../src/gate.js");
+    const reviewed = gate.evaluate("run_command", { command: "./local-tool" });
+    assert.ok(reviewed.plan);
+    fs.writeFileSync(target, "changed executable\n");
+    await assert.rejects(() => gate.execute(reviewed.plan), /executable changed since it was reviewed/);
+  });
+
+  it("returns a guarded execution error if a reviewed script disappears", async () => {
+    const target = path.join(ws, "reviewed-script.js");
+    fs.writeFileSync(target, "console.log('reviewed')\n");
+    const gate = await import("../src/gate.js");
+    const { ExecError } = await import("../src/executor.js");
+    const reviewed = gate.evaluate("run_command", { command: "node reviewed-script.js" });
+    assert.ok(reviewed.plan);
+    fs.unlinkSync(target);
+    await assert.rejects(() => gate.execute(reviewed.plan), (e) => e instanceof ExecError && /script changed since it was reviewed/.test(e.message));
+  });
+});
+
+describe("approval history retention", () => {
+  it("prunes old terminal requests while preserving recent status lookups", async () => {
+    const { ApprovalStore } = await import("../src/approvals.js");
+    const bounded = new ApprovalStore();
+    const addRequest = () => bounded.add({
+      session_id: "retention", tool: "read_file", params: { path: "x" }, payload_sha256: "x",
+      display: { path: "x" }, risk: {}, reasons: [], trace: [],
+    });
+    const requests = [];
+    for (let i = 0; i < 110; i++) {
+      const item = addRequest();
+      item.status = "denied";
+      item.decided_at = i;
+      requests.push(item);
+    }
+    assert.equal(bounded.get(requests[0].id), undefined);
+    assert.equal(bounded.get(requests[109].id).status, "denied");
+    assert.equal(requests.filter((r) => bounded.get(r.id)).length, 100);
+    assert.equal(bounded.list().done.length, 25);
   });
 });
 
@@ -151,14 +212,86 @@ describe("approval flow", () => {
     assert.ok(collection.docs.some((d) => d.request_id === r.request_id && d.decision === "EXPIRED"));
   });
 
-  it("simulator never executes", async () => {
-    const r = await admin("POST", "/api/admin/simulate", { tool: "write_file", path: "sim.txt", content: "x" });
+  it("dry-run simulator evaluates all stages without writing or auditing", async () => {
+    const auditCount = collection.docs.length;
+    const r = await admin("POST", "/api/admin/simulate", {
+      tool: "write_file", path: "sim.txt", content: "x", dry_run: true,
+    });
     assert.equal(r.json.decision, "ALLOW");
+    assert.equal(r.json.dry_run, true);
+    assert.deepEqual(r.json.trace.map((item) => item.stage), [
+      "Canonicalize", "Self-protection", "Static policy", "Blast radius", "Decision",
+    ]);
+    assert.ok(r.json.trace.every((item) => item.detail.length > 0));
+    assert.deepEqual(Object.keys(r.json.risk.axes), [
+      "infrastructure_exposure", "data_destruction", "secret_leakage", "supply_chain",
+    ]);
     assert.ok(!fs.existsSync(path.join(ws, "sim.txt")));
+    assert.equal(collection.docs.length, auditCount);
+  });
+
+  it("dry-run denial reports the failed stage and skipped-stage reasons", async () => {
+    const auditCount = collection.docs.length;
+    const r = await admin("POST", "/api/admin/simulate", {
+      tool: "read_file", path: "../../outside", dry_run: true,
+    });
+    assert.equal(r.json.decision, "DENY");
+    assert.equal(r.json.dry_run, true);
+    assert.equal(r.json.trace.length, 5);
+    assert.equal(r.json.trace[0].outcome, "deny");
+    assert.match(r.json.trace[0].detail, /parent-directory/);
+    assert.ok(r.json.trace.slice(1, 4).every((item) => item.outcome === "skipped" && item.detail.length > 0));
+    assert.match(r.json.trace[4].detail, /risk 0\/10/);
+    assert.equal(collection.docs.length, auditCount);
+  });
+
+  it("simulator callers without dry_run retain existing audit behavior", async () => {
+    const auditCount = collection.docs.length;
+    const r = await admin("POST", "/api/admin/simulate", { tool: "write_file", path: "sim-logged.txt", content: "x" });
+    assert.equal(r.json.decision, "ALLOW");
+    assert.equal(r.json.dry_run, undefined);
+    assert.equal(collection.docs.length, auditCount + 1);
+    assert.ok(!fs.existsSync(path.join(ws, "sim-logged.txt")));
   });
 });
 
 describe("API hardening", () => {
+  it("returns stable API response shapes for executed, denied, pending, and invalid requests", async () => {
+    fs.writeFileSync(path.join(ws, "response.txt"), "hello\n");
+    const executed = await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: "response.txt" });
+    assert.equal(executed.status, 200);
+    assert.equal(executed.json.status, "executed");
+    assert.match(executed.json.request_id, /^[0-9a-f]{32}$/);
+    assert.equal(executed.json.result.content, "hello\n");
+    assert.equal(typeof executed.json.result.truncated, "boolean");
+
+    const denied = await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: "../../outside" });
+    assert.equal(denied.status, 200);
+    assert.equal(denied.json.status, "denied");
+    assert.ok(Array.isArray(denied.json.reasons) && denied.json.reasons.length > 0);
+    assert.equal(typeof denied.json.risk.max_score, "number");
+
+    const pending = await http_("POST", "/api/agent/call", AGENT, {
+      tool: "write_file", path: "response.sql", content: "DROP TABLE users;\n",
+    });
+    assert.equal(pending.status, 200);
+    assert.equal(pending.json.status, "pending_approval");
+    assert.match(pending.json.request_id, /^[a-f0-9]{32}$/);
+    assert.equal(typeof pending.json.expires_in, "number");
+    const queued = (await admin("GET", "/api/admin/pending")).json.pending.find((r) => r.id === pending.json.request_id);
+    assert.ok(queued);
+    assert.equal(queued.params, undefined);
+
+    const invalid = await http_("POST", "/api/agent/call", AGENT, {
+      tool: "read_file", path: "response.txt", unexpected: true,
+    });
+    assert.equal(invalid.status, 422);
+    assert.equal(typeof invalid.json.detail, "string");
+    const missing = await http_("GET", "/api/agent/requests/not-a-request", AGENT);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.json.detail, "unknown request");
+  });
+
   it("rejects unknown fields and bad session ids", async () => {
     assert.equal((await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: "x", sneaky: 1 })).status, 422);
     assert.equal((await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: "x", session_id: "../x" })).status, 422);
@@ -237,5 +370,37 @@ describe("audit ledger", () => {
     const bad = (await admin("GET", "/api/admin/audit/verify")).json;
     assert.equal(bad.ok, false);                                  // ...the chain catches it
     assert.equal(bad.broken_at_id, collection.docs[1].seq);
+  });
+
+  it("retries a duplicate sequence and preserves a valid hash chain", async () => {
+    const { AuditLedger, GENESIS } = await import("../src/audit.js");
+    const { canon, sha256 } = await import("../src/util.js");
+    const raced = new (class extends FakeCollection {
+      collide = true;
+      async insertOne(doc) {
+        if (this.collide) {
+          this.collide = false;
+          const competitor = { ...doc, request_id: "concurrent-writer" };
+          const payload = Object.fromEntries(
+            ["seq", "ts", "session_id", "request_id", "tool", "action", "content_sha256", "risk_json", "decision", "reason", "actor"]
+              .map((key) => [key, competitor[key]])
+          );
+          competitor.row_hash = sha256(competitor.prev_hash + canon(payload));
+          this.docs.push(competitor);
+          throw Object.assign(new Error("E11000 duplicate key"), { code: 11000 });
+        }
+        return super.insertOne(doc);
+      }
+    })();
+    const retryLedger = new AuditLedger(raced);
+    const result = await retryLedger.append({
+      session_id: "race", request_id: "retry", tool: "read_file", action: "read x",
+      content_sha256: "-", risk: {}, decision: "EXECUTED", reason: "ok", actor: "agent",
+    });
+    assert.equal(raced.docs.length, 2);
+    assert.equal(raced.docs[0].prev_hash, GENESIS);
+    assert.equal(raced.docs[1].seq, result.id);
+    assert.notEqual(raced.docs[1].request_id, "concurrent-writer");
+    assert.equal((await retryLedger.verify()).ok, true);
   });
 });
