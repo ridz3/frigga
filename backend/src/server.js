@@ -111,7 +111,7 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
   app.post("/api/agent/call", agentAuth, wrap(async (req, res) => {
     const call = parse(AgentCall, req.body);
     const params = toParams(call);
-    const d = gate.evaluate(call.tool, params);
+    const d = await gate.evaluateWithSemanticRisk(call.tool, params);
     const reason = d.reasons.join("; ") || "all stages passed";
     if (d.decision === "DENY") {
       const rid = crypto.randomUUID().replaceAll("-", "");
@@ -168,7 +168,7 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
       await log(r.id, r.session_id, r.tool, action, r.payload_sha256, r.risk, "DENIED_BY_HUMAN", note || "denied", "human");
       return res.json({ status: "denied" });
     }
-    const d = gate.evaluate(r.tool, r.params);   // re-evaluate: the world may have changed since submission
+    const d = await gate.evaluateWithSemanticRisk(r.tool, r.params);   // re-evaluate: the world may have changed since submission
     if (d.decision === "DENY" || d.payload_sha256 !== r.payload_sha256) {
       r.status = "denied"; r.decided_at = Date.now() / 1000; r.note = "voided: state changed since the request was submitted";
       await log(r.id, r.session_id, r.tool, action, r.payload_sha256, r.risk, "APPROVAL_VOID", r.note, "system");
@@ -183,7 +183,7 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
 
   app.post("/api/admin/simulate", adminAuth, wrap(async (req, res) => {
     const b = parse(Simulate, req.body);   // dry run: runs the whole pipeline, executes nothing
-    const d = gate.evaluate(b.tool, toParams(b));
+    const d = await gate.evaluateWithSemanticRisk(b.tool, toParams(b));
     await log(crypto.randomUUID().replaceAll("-", ""), "simulator", b.tool, d.action, d.payload_sha256, d.risk,
       `SIM_${d.decision}`, d.reasons.join("; ") || "all stages passed", "human");
     res.json(decisionJson(d));

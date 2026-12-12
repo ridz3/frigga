@@ -6,6 +6,9 @@ import { redact } from "./secretsScan.js";
 export const AXES = ["infrastructure_exposure", "data_destruction", "secret_leakage", "supply_chain"];
 const [I, D, S, P] = AXES;
 
+export const isGrayZoneScore = (score, min, max) =>
+  Number.isInteger(score) && Number.isInteger(min) && Number.isInteger(max) && score >= min && score <= max;
+
 // [axis, score, rule id, regex, description]
 const RULES = [
   [I, 9, "iam_wildcard_action", /"?Action"?\s*[:=]\s*\[?\s*"(\*|[a-z0-9-]+:\*)"/i, "IAM policy grants wildcard actions"],

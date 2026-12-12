@@ -33,5 +33,6 @@
              "-T", "--upload-file", "-K", "--config"],
     "wget": ["--post-data", "--post-file", "--body-file", "--execute"]
   },
-  "limits": {"max_command_chars": 4000, "max_write_bytes": 500000, "max_read_bytes": 200000}
+  "limits": {"max_command_chars": 4000, "max_write_bytes": 500000, "max_read_bytes": 200000},
+  "semantic_risk": {"gray_zone_min": 4, "gray_zone_max": 6}
 }

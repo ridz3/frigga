@@ -30,7 +30,10 @@ makes every action fail closed.
 
 ## Privacy
 
-No telemetry and no outbound calls. The audit ledger stores redacted action summaries and content
+No telemetry and no outbound calls by default. The optional semantic evaluator is disabled unless
+`AGENTGATE_SEMANTIC_RISK_URL` is explicitly configured. When enabled, the backend sends redacted command
+text or file diffs for gray-zone actions to that configured endpoint; use only a trusted local or operator-controlled
+service. The frontend never calls that endpoint and receives no evaluator credentials. The audit ledger stores redacted action summaries and content
 hashes, never file contents. Pending approvals (which hold file contents so they can be applied) live in memory only. Notes and command output are passed through secret redaction. MongoDB should run on this machine; the backend warns if `MONGODB_URI` points elsewhere. The
 console keeps the admin token in memory only and loads no third-party fonts or scripts.
 
@@ -45,7 +48,8 @@ console keeps the admin token in memory only and loads no third-party fonts or s
 4. **Egress filtering is command-level.** Under bubblewrap, network is all-or-nothing per command.
    Domain-level enforcement needs a proxy or firewall.
 5. **The scorer is regex heuristics.** Creative code can evade it. Treat scores as a tripwire for
-   human review, not proof of safety. An optional local model could be added as a second opinion.
+   human review, not proof of safety. The optional semantic evaluator is a second opinion only for
+   otherwise-allowed actions scored 4–6; failures require approval and never make an action safer.
 6. **Ledger anchoring.** A hash chain detects edits, not deletion of the newest rows or wholesale
    replacement. Copy the "ledger head" hash somewhere the agent cannot write.
 7. **Prototype scope.** The approval queue is in memory (lost on restart), one admin, no TLS

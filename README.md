@@ -77,6 +77,12 @@ file tools, otherwise it can bypass the gate. Wrapping this API as an MCP server
 Approved or allowed actions run with `shell: false`, a scrubbed environment, workspace-only cwd, timeout and
 output cap, inside bubblewrap when available. Every decision is appended to a SHA-256 hash-chained MongoDB collection.
 
+When `AGENTGATE_SEMANTIC_RISK_URL` is configured, the backend sends only redacted command text or a redacted
+file diff to that endpoint for otherwise-allowed command and write actions scored 4–6. The endpoint must accept
+JSON and return exactly `{"decision":"ALLOW"}` or `{"decision":"REQUIRE_APPROVAL"}`. Any timeout, network or
+HTTP error, invalid response, or explicit approval result requires human approval. The evaluator is never called
+by the frontend; configure only a trusted endpoint because the backend sends it action context.
+
 ## Make the ledger append-only at the database level (recommended)
 
 MongoDB has no triggers, so the app only ever inserts and reads, and the hash chain detects edits. To make
@@ -96,6 +102,8 @@ then follow the comments in that file to enable authorization and update `MONGOD
 | `MONGODB_URI` / `MONGODB_DB` | `mongodb://127.0.0.1:27017` / `agentgate` | A warning prints if the host is not local |
 | `AGENTGATE_WORKSPACE` | `../workspace` | Agent sandbox directory (must not overlap `backend/`) |
 | `AGENTGATE_RISK_THRESHOLD` | 7 | Score that triggers human approval |
+| `AGENTGATE_SEMANTIC_RISK_URL` | unset | Optional backend-only semantic evaluator endpoint; unset keeps deterministic scoring only |
+| `AGENTGATE_SEMANTIC_RISK_TIMEOUT_MS` | 1500 | Evaluator request timeout, bounded to 100–10000 ms |
 | `AGENTGATE_APPROVAL_TTL` | 300 | Seconds before an unanswered request expires |
 | `AGENTGATE_REQUIRE_STRONG_ISOLATION` | false | Refuse to run commands unless a kernel sandbox exists |
 

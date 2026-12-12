@@ -10,7 +10,7 @@
     "dev": "node --watch src/index.js",
     "init": "node scripts/initEnv.js",
     "demo": "node scripts/demoAgent.js",
-    "test": "node --test test/gate.test.js"
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "diff": "^5.2.0",
