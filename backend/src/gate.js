@@ -29,11 +29,26 @@ class Ev {
   deny(stage, reason) { this.denies.push(reason); this.trace.push({ stage, outcome: "deny", detail: reason }); }
   needApproval(stage, reason) { this.approvals.push(reason); this.trace.push({ stage, outcome: "approval", detail: reason }); }
   stage(name, fn) {
-    if (this.denies.length) { this.trace.push({ stage: name, outcome: "skipped", detail: "" }); return; }
-    const d = this.denies.length, a = this.approvals.length;
+    if (this.denies.length) {
+      this.trace.push({ stage: name, outcome: "skipped", detail: `Not evaluated because an earlier stage denied the action: ${this.denies[0]}` });
+      return;
+    }
+    const d = this.denies.length, a = this.approvals.length, t = this.trace.length;
     fn();
-    if (this.denies.length === d && this.approvals.length === a) this.trace.push({ stage: name, outcome: "pass", detail: "" });
+    if (this.denies.length === d && this.approvals.length === a) {
+      this.trace.push({ stage: name, outcome: "pass", detail: "All checks passed" });
+    }
   }
+}
+
+function addRiskDetail(ev) {
+  const stage = ev.trace.findLast((entry) => entry.stage === S4);
+  if (!stage || stage.outcome === "skipped") return;
+  const axes = scorer.AXES.map((axis) => `${axis}=${ev.risk.axes[axis]}`).join(", ");
+  const findings = ev.risk.findings.length
+    ? ev.risk.findings.map((finding) => `${finding.rule}:${finding.score}`).join(", ")
+    : "no findings";
+  stage.detail = `Risk ${ev.risk.max_score}/10; ${axes}; ${findings}`;
 }
 
 function hostOf(token) {
@@ -58,7 +73,9 @@ function finish(ev, { display, action, payload, plan }) {
     }
     decision = reasons.length ? "REQUIRE_APPROVAL" : "ALLOW";
   }
-  ev.trace.push({ stage: S5, outcome: decision.toLowerCase(), detail: "" });
+  const riskDetail = scorer.AXES.map((axis) => `${axis}=${ev.risk.axes[axis]}`).join(", ");
+  const decisionDetail = reasons.length ? reasons.join("; ") : "all stages passed";
+  ev.trace.push({ stage: S5, outcome: decision.toLowerCase(), detail: `${decisionDetail}; risk ${ev.risk.max_score}/10 (${riskDetail})` });
   return { decision, reasons, risk: ev.risk, trace: ev.trace, display, action, payload_sha256: sha256(canon(payload)),
     plan: decision === "DENY" ? null : plan };
 }
@@ -233,6 +250,7 @@ function evalCommand(raw, pol) {
   };
 
   ev.stage(S1, s1); ev.stage(S2, s2); ev.stage(S3, s3); ev.stage(S4, s4);
+  addRiskDetail(ev);
 
   const { parsed, exe } = st;
   const redacted = typeof raw === "string" ? secrets.redact(raw) : "";
@@ -288,6 +306,7 @@ function evalWrite(params, pol) {
     st.diff = diff; st.new_file = old === null;
   };
   ev.stage(S1, s1); ev.stage(S2, s2); ev.stage(S3, s3); ev.stage(S4, s4);
+  addRiskDetail(ev);
 
   const p = st.p;
   const bytes = typeof content === "string" ? Buffer.byteLength(content, "utf8") : 0;
@@ -316,6 +335,7 @@ function evalRead(params) {
     if (!fs.existsSync(st.p) || !fs.statSync(st.p).isFile()) ev.deny(S3, "file does not exist or is not a regular file");
   };
   ev.stage(S1, s1); ev.stage(S2, s2); ev.stage(S3, s3); ev.stage(S4, () => {});
+  addRiskDetail(ev);
   const p = st.p;
   const shown = p ? rel(p) : secrets.redact(String(rawPath)).slice(0, 200);
   return finish(ev, { display: { path: shown }, action: `read_file ${shown}`, payload: { tool: "read_file", path: p ?? null },
@@ -323,13 +343,16 @@ function evalRead(params) {
 }
 
 // ------------------------------------------------------------------ public API
-export function evaluate(tool, params) {
+export function evaluate(tool, params, { dry_run = false } = {}) {
   try {
     const pol = getPolicy();
-    if (tool === "run_command") return evalCommand(params.command, pol);
-    if (tool === "write_file") return evalWrite(params, pol);
-    if (tool === "read_file") return evalRead(params);
-    throw new Error("unknown tool");
+    let result;
+    if (tool === "run_command") result = evalCommand(params.command, pol);
+    else if (tool === "write_file") result = evalWrite(params, pol);
+    else if (tool === "read_file") result = evalRead(params);
+    else throw new Error("unknown tool");
+    if (dry_run) result.dry_run = true;
+    return result;
   } catch (e) {   // fail closed
     const reason = e instanceof PolicyTampered ? e.message : `internal error (${e?.name ?? "Error"}); failing closed`;
     return { decision: "DENY", reasons: [reason], risk: emptyRisk(), trace: [{ stage: S5, outcome: "deny", detail: reason }],

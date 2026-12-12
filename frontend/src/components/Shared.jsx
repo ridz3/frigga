@@ -37,7 +37,7 @@ export function Hash({ value, n = 10 }) {
 }
 
 /** The five-stage pipeline. The stage that stopped the action is the one that lights up. */
-export function TraceStrip({ trace = [] }) {
+export function TraceStrip({ trace = [], details = false }) {
   const by = {};
   for (const t of trace) (by[t.stage] ||= []).push(t);
   const outcome = (s) => {
@@ -52,11 +52,15 @@ export function TraceStrip({ trace = [] }) {
     <ol className="trace" aria-label="Pipeline stages">
       {STAGES.map((s) => {
         const o = outcome(s);
+        const items = by[s] || [];
         return (
           <li key={s} className={`stage ${o}`}>
             <span className="node" aria-hidden="true" />
             <span className="stage-name">{s}</span>
             <span className="stage-out">{o === "approval" ? "needs approval" : o}</span>
+            {details && items.map((item, i) => item.detail && (
+              <span className="stage-detail" key={`${item.outcome}-${i}`}>{item.detail}</span>
+            ))}
           </li>
         );
       })}

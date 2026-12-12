@@ -212,10 +212,46 @@ describe("approval flow", () => {
     assert.ok(collection.docs.some((d) => d.request_id === r.request_id && d.decision === "EXPIRED"));
   });
 
-  it("simulator never executes", async () => {
-    const r = await admin("POST", "/api/admin/simulate", { tool: "write_file", path: "sim.txt", content: "x" });
+  it("dry-run simulator evaluates all stages without writing or auditing", async () => {
+    const auditCount = collection.docs.length;
+    const r = await admin("POST", "/api/admin/simulate", {
+      tool: "write_file", path: "sim.txt", content: "x", dry_run: true,
+    });
     assert.equal(r.json.decision, "ALLOW");
+    assert.equal(r.json.dry_run, true);
+    assert.deepEqual(r.json.trace.map((item) => item.stage), [
+      "Canonicalize", "Self-protection", "Static policy", "Blast radius", "Decision",
+    ]);
+    assert.ok(r.json.trace.every((item) => item.detail.length > 0));
+    assert.deepEqual(Object.keys(r.json.risk.axes), [
+      "infrastructure_exposure", "data_destruction", "secret_leakage", "supply_chain",
+    ]);
     assert.ok(!fs.existsSync(path.join(ws, "sim.txt")));
+    assert.equal(collection.docs.length, auditCount);
+  });
+
+  it("dry-run denial reports the failed stage and skipped-stage reasons", async () => {
+    const auditCount = collection.docs.length;
+    const r = await admin("POST", "/api/admin/simulate", {
+      tool: "read_file", path: "../../outside", dry_run: true,
+    });
+    assert.equal(r.json.decision, "DENY");
+    assert.equal(r.json.dry_run, true);
+    assert.equal(r.json.trace.length, 5);
+    assert.equal(r.json.trace[0].outcome, "deny");
+    assert.match(r.json.trace[0].detail, /parent-directory/);
+    assert.ok(r.json.trace.slice(1, 4).every((item) => item.outcome === "skipped" && item.detail.length > 0));
+    assert.match(r.json.trace[4].detail, /risk 0\/10/);
+    assert.equal(collection.docs.length, auditCount);
+  });
+
+  it("simulator callers without dry_run retain existing audit behavior", async () => {
+    const auditCount = collection.docs.length;
+    const r = await admin("POST", "/api/admin/simulate", { tool: "write_file", path: "sim-logged.txt", content: "x" });
+    assert.equal(r.json.decision, "ALLOW");
+    assert.equal(r.json.dry_run, undefined);
+    assert.equal(collection.docs.length, auditCount + 1);
+    assert.ok(!fs.existsSync(path.join(ws, "sim-logged.txt")));
   });
 });
 
