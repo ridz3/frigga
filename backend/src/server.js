@@ -147,6 +147,21 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
       pending: store.list().pending.length, audit_head: await ledger.head() });
   }));
 
+  app.get("/api/admin/diagnostics", adminAuth, wrap(async (_req, res) => {
+    const isolation = executor.isolationInfo();
+    const host = process.platform === "win32" ? "Windows" : process.platform === "darwin" ? "macOS" : process.platform;
+    const isolationLabel = isolation.strength === "strong" ? "Strong: bubblewrap"
+      : ["Windows", "macOS"].includes(host) ? `Weak: native ${host}` : `Weak: ${host} without bubblewrap`;
+    res.json({
+      isolation: {
+        ...isolation,
+        label: isolationLabel,
+      },
+      policy_sha256: policySha(),
+      mongodb_append_only: await ledger.verifyAppendOnlyRole(config.MONGODB_DB, config.AUDIT_COLLECTION),
+    });
+  }));
+
   app.get("/api/admin/pending", adminAuth, wrap(async (_req, res) => {
     const { pending, done } = store.list();
     await flushExpired();
