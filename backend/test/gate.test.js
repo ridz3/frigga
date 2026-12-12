@@ -97,10 +97,71 @@ describe("commands", () => {
     assert.equal((await call("run_command", { command: "git push --force origin main" })).status, "denied");
     assert.equal((await call("run_command", { command: "git -c core.sshCommand=x status" })).status, "denied");
   });
+  it("denies destructive Git push options with attached values", async () => {
+    for (const command of [
+      "git push --force-with-lease=main origin main",
+      "git push --delete=origin old-branch",
+      "git push --mirror=origin",
+      "git push +main:main origin",
+    ]) {
+      assert.equal((await call("run_command", { command })).status, "denied", command);
+    }
+  });
+  it("requires approval before package scripts and lifecycle hooks can run", async () => {
+    for (const command of ["npm test", "npm run build", "npm install"]) {
+      const r = await admin("POST", "/api/admin/simulate", { tool: "run_command", command });
+      assert.equal(r.json.decision, "REQUIRE_APPROVAL", command);
+    }
+  });
   it("unpinned install needs approval", async () => assert.equal((await call("run_command", { command: "pip install requests" })).status, "pending_approval"));
   it("agent-written scripts need approval to run", async () => {
     await call("write_file", { path: "tool.js", content: "console.log('x')\n" });
     assert.equal((await call("run_command", { command: "node tool.js" })).status, "pending_approval");
+  });
+});
+
+describe("command plan revalidation", () => {
+  it("binds workspace executables to the reviewed file contents", async () => {
+    const target = path.join(ws, "local-tool");
+    fs.writeFileSync(target, "original executable\n");
+    const gate = await import("../src/gate.js");
+    const reviewed = gate.evaluate("run_command", { command: "./local-tool" });
+    assert.ok(reviewed.plan);
+    fs.writeFileSync(target, "changed executable\n");
+    await assert.rejects(() => gate.execute(reviewed.plan), /executable changed since it was reviewed/);
+  });
+
+  it("returns a guarded execution error if a reviewed script disappears", async () => {
+    const target = path.join(ws, "reviewed-script.js");
+    fs.writeFileSync(target, "console.log('reviewed')\n");
+    const gate = await import("../src/gate.js");
+    const { ExecError } = await import("../src/executor.js");
+    const reviewed = gate.evaluate("run_command", { command: "node reviewed-script.js" });
+    assert.ok(reviewed.plan);
+    fs.unlinkSync(target);
+    await assert.rejects(() => gate.execute(reviewed.plan), (e) => e instanceof ExecError && /script changed since it was reviewed/.test(e.message));
+  });
+});
+
+describe("approval history retention", () => {
+  it("prunes old terminal requests while preserving recent status lookups", async () => {
+    const { ApprovalStore } = await import("../src/approvals.js");
+    const bounded = new ApprovalStore();
+    const addRequest = () => bounded.add({
+      session_id: "retention", tool: "read_file", params: { path: "x" }, payload_sha256: "x",
+      display: { path: "x" }, risk: {}, reasons: [], trace: [],
+    });
+    const requests = [];
+    for (let i = 0; i < 110; i++) {
+      const item = addRequest();
+      item.status = "denied";
+      item.decided_at = i;
+      requests.push(item);
+    }
+    assert.equal(bounded.get(requests[0].id), undefined);
+    assert.equal(bounded.get(requests[109].id).status, "denied");
+    assert.equal(requests.filter((r) => bounded.get(r.id)).length, 100);
+    assert.equal(bounded.list().done.length, 25);
   });
 });
 
