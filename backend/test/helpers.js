@@ -40,6 +40,7 @@ export class FakeCollection {
 }
 
 export const collection = new FakeCollection();
+collection.db = { databaseName: config.MONGODB_DB, command: async () => { throw new Error("MongoDB metadata unavailable in test harness"); } };
 export const ledger = new AuditLedger(collection);
 const { app, store } = createApp({ ledger });
 export { store };

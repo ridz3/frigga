@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { ADMIN, AGENT, admin, call, closeServer, collection, config, http_, ledger, rawHostRequest, store } from "./helpers.js";
+import { verifyAppendOnlyPrivileges } from "../src/audit.js";
 
 const ws = config.WORKSPACE_ROOT;
 const fake = (prefix, body) => prefix + body;   // build secret-looking strings at runtime
@@ -96,10 +97,71 @@ describe("commands", () => {
     assert.equal((await call("run_command", { command: "git push --force origin main" })).status, "denied");
     assert.equal((await call("run_command", { command: "git -c core.sshCommand=x status" })).status, "denied");
   });
+  it("denies destructive Git push options with attached values", async () => {
+    for (const command of [
+      "git push --force-with-lease=main origin main",
+      "git push --delete=origin old-branch",
+      "git push --mirror=origin",
+      "git push +main:main origin",
+    ]) {
+      assert.equal((await call("run_command", { command })).status, "denied", command);
+    }
+  });
+  it("requires approval before package scripts and lifecycle hooks can run", async () => {
+    for (const command of ["npm test", "npm run build", "npm install"]) {
+      const r = await admin("POST", "/api/admin/simulate", { tool: "run_command", command });
+      assert.equal(r.json.decision, "REQUIRE_APPROVAL", command);
+    }
+  });
   it("unpinned install needs approval", async () => assert.equal((await call("run_command", { command: "pip install requests" })).status, "pending_approval"));
   it("agent-written scripts need approval to run", async () => {
     await call("write_file", { path: "tool.js", content: "console.log('x')\n" });
     assert.equal((await call("run_command", { command: "node tool.js" })).status, "pending_approval");
+  });
+});
+
+describe("command plan revalidation", () => {
+  it("binds workspace executables to the reviewed file contents", async () => {
+    const target = path.join(ws, "local-tool");
+    fs.writeFileSync(target, "original executable\n");
+    const gate = await import("../src/gate.js");
+    const reviewed = gate.evaluate("run_command", { command: "./local-tool" });
+    assert.ok(reviewed.plan);
+    fs.writeFileSync(target, "changed executable\n");
+    await assert.rejects(() => gate.execute(reviewed.plan), /executable changed since it was reviewed/);
+  });
+
+  it("returns a guarded execution error if a reviewed script disappears", async () => {
+    const target = path.join(ws, "reviewed-script.js");
+    fs.writeFileSync(target, "console.log('reviewed')\n");
+    const gate = await import("../src/gate.js");
+    const { ExecError } = await import("../src/executor.js");
+    const reviewed = gate.evaluate("run_command", { command: "node reviewed-script.js" });
+    assert.ok(reviewed.plan);
+    fs.unlinkSync(target);
+    await assert.rejects(() => gate.execute(reviewed.plan), (e) => e instanceof ExecError && /script changed since it was reviewed/.test(e.message));
+  });
+});
+
+describe("approval history retention", () => {
+  it("prunes old terminal requests while preserving recent status lookups", async () => {
+    const { ApprovalStore } = await import("../src/approvals.js");
+    const bounded = new ApprovalStore();
+    const addRequest = () => bounded.add({
+      session_id: "retention", tool: "read_file", params: { path: "x" }, payload_sha256: "x",
+      display: { path: "x" }, risk: {}, reasons: [], trace: [],
+    });
+    const requests = [];
+    for (let i = 0; i < 110; i++) {
+      const item = addRequest();
+      item.status = "denied";
+      item.decided_at = i;
+      requests.push(item);
+    }
+    assert.equal(bounded.get(requests[0].id), undefined);
+    assert.equal(bounded.get(requests[109].id).status, "denied");
+    assert.equal(requests.filter((r) => bounded.get(r.id)).length, 100);
+    assert.equal(bounded.list().done.length, 25);
   });
 });
 
@@ -207,6 +269,53 @@ describe("API hardening", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     assert.equal(res.headers.get("access-control-allow-origin"), null);
     assert.equal(res.headers.get("x-powered-by"), null);
+  });
+});
+
+describe("admin diagnostics", () => {
+  const privileges = (actions = ["find", "insert"], resource = { db: "agentgate", collection: "audit" }) => ({
+    authInfo: {
+      authenticatedUserRoles: [{ role: "auditAppendOnly", db: "agentgate" }],
+      authenticatedUserPrivileges: [{ resource, actions }],
+    },
+  });
+
+  it("verifies only the exact append-only role and effective collection privileges", () => {
+    assert.deepEqual(verifyAppendOnlyPrivileges(privileges(), "agentgate", "audit"),
+      { verified: true, status: "verified" });
+    assert.equal(verifyAppendOnlyPrivileges(privileges(["find", "insert", "update"]), "agentgate", "audit").verified, false);
+    assert.equal(verifyAppendOnlyPrivileges(privileges(["find", "insert"], { db: "agentgate", collection: "" }), "agentgate", "audit").verified, false);
+    assert.equal(verifyAppendOnlyPrivileges({
+      authInfo: { ...privileges().authInfo, authenticatedUserRoles: [{ role: "readWrite", db: "agentgate" }] },
+    }, "agentgate", "audit").verified, false);
+  });
+
+  it("reports unavailable metadata as unverified and exposes diagnostics only to admins", async () => {
+    const unauthenticated = await http_("GET", "/api/admin/diagnostics");
+    assert.equal(unauthenticated.status, 401);
+
+    const response = await admin("GET", "/api/admin/diagnostics");
+    assert.equal(response.status, 200);
+    assert.equal(response.json.policy_sha256.length, 64);
+    assert.match(response.json.isolation.label, /^(Strong: bubblewrap|Weak: native )/);
+    assert.deepEqual(response.json.mongodb_append_only, { verified: false, status: "unavailable" });
+    assert.equal(JSON.stringify(response.json).includes("authenticatedUserRoles"), false);
+  });
+
+  it("reports verified append-only permissions without exposing MongoDB identity details", async () => {
+    collection.db.command = async () => privileges();
+    const response = await admin("GET", "/api/admin/diagnostics");
+    assert.deepEqual(response.json.mongodb_append_only, { verified: true, status: "verified" });
+    assert.ok(response.json.isolation.label);
+    assert.equal(response.json.policy_sha256.length, 64);
+    collection.db.command = async () => { throw new Error("MongoDB metadata unavailable in test harness"); };
+  });
+
+  it("reports MongoDB command failures as unavailable, not verified", async () => {
+    collection.db.command = async () => ({ authInfo: { authenticatedUserRoles: [], authenticatedUserPrivileges: [] } });
+    const response = await admin("GET", "/api/admin/diagnostics");
+    assert.deepEqual(response.json.mongodb_append_only, { verified: false, status: "unverified" });
+    collection.db.command = async () => { throw new Error("not permitted"); };
   });
 });
 

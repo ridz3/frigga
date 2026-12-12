@@ -124,6 +124,7 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
         reqItem = store.add({ session_id: call.session_id, tool: call.tool, params, payload_sha256: d.payload_sha256,
           display: d.display, risk: d.risk, reasons: d.reasons, trace: d.trace });
       } catch { throw httpError(503, "approval queue is full"); }
+      await flushExpired();
       await log(reqItem.id, call.session_id, call.tool, d.action, d.payload_sha256, d.risk, "PENDING_APPROVAL", reason, "policy");
       return res.json({ request_id: reqItem.id, status: "pending_approval", reasons: d.reasons, risk: d.risk, expires_in: config.APPROVAL_TTL_SECONDS });
     }
@@ -145,6 +146,21 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
       approval_ttl: config.APPROVAL_TTL_SECONDS, isolation: executor.isolationInfo(),
       require_strong_isolation: config.REQUIRE_STRONG_ISOLATION, policy_sha256: policySha(),
       pending: store.list().pending.length, audit_head: await ledger.head() });
+  }));
+
+  app.get("/api/admin/diagnostics", adminAuth, wrap(async (_req, res) => {
+    const isolation = executor.isolationInfo();
+    const host = process.platform === "win32" ? "Windows" : process.platform === "darwin" ? "macOS" : process.platform;
+    const isolationLabel = isolation.strength === "strong" ? "Strong: bubblewrap"
+      : ["Windows", "macOS"].includes(host) ? `Weak: native ${host}` : `Weak: ${host} without bubblewrap`;
+    res.json({
+      isolation: {
+        ...isolation,
+        label: isolationLabel,
+      },
+      policy_sha256: policySha(),
+      mongodb_append_only: await ledger.verifyAppendOnlyRole(config.MONGODB_DB, config.AUDIT_COLLECTION),
+    });
   }));
 
   app.get("/api/admin/pending", adminAuth, wrap(async (_req, res) => {
