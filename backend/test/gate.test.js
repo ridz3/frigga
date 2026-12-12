@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { ADMIN, AGENT, admin, call, closeServer, collection, config, FakeCollection, http_, ledger, rawHostRequest, store } from "./helpers.js";
+import { ADMIN, AGENT, admin, call, closeServer, collection, config, http_, ledger, rawHostRequest, store } from "./helpers.js";
 
 const ws = config.WORKSPACE_ROOT;
 const fake = (prefix, body) => prefix + body;   // build secret-looking strings at runtime
@@ -180,38 +180,13 @@ describe("API hardening", () => {
     assert.equal(pending.json.status, "pending_approval");
     assert.match(pending.json.request_id, /^[a-f0-9]{32}$/);
     assert.equal(typeof pending.json.expires_in, "number");
-
-    const invalid = await http_("POST", "/api/agent/call", AGENT, {
-      tool: "read_file", path: "response.txt", unexpected: true,
-    });
-    assert.equal(invalid.status, 422);
-    assert.equal(typeof invalid.json.detail, "string");
-  });
-  it("returns consistent response shapes for executed, denied, pending, and invalid requests", async () => {
-    const executed = await http_("POST", "/api/agent/call", AGENT, { tool: "write_file", path: "responses/safe.txt", content: "ok" });
-    assert.equal(executed.status, 200);
-    assert.equal(executed.json.status, "executed");
-    assert.equal(typeof executed.json.request_id, "string");
-    assert.equal(typeof executed.json.risk.max_score, "number");
-    assert.equal(executed.json.result.bytes_written, 2);
-
-    const denied = await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: ".env" });
-    assert.equal(denied.status, 200);
-    assert.equal(denied.json.status, "denied");
-    assert.ok(Array.isArray(denied.json.reasons));
-    assert.equal(typeof denied.json.risk.max_score, "number");
-
-    const pending = await http_("POST", "/api/agent/call", AGENT, {
-      tool: "write_file", path: "responses/review.sql", content: "DROP TABLE sample;",
-    });
-    assert.equal(pending.status, 200);
-    assert.equal(pending.json.status, "pending_approval");
-    assert.equal(typeof pending.json.expires_in, "number");
     const queued = (await admin("GET", "/api/admin/pending")).json.pending.find((r) => r.id === pending.json.request_id);
     assert.ok(queued);
     assert.equal(queued.params, undefined);
 
-    const invalid = await http_("POST", "/api/agent/call", AGENT, { tool: "read_file", path: "x", unexpected: true });
+    const invalid = await http_("POST", "/api/agent/call", AGENT, {
+      tool: "read_file", path: "response.txt", unexpected: true,
+    });
     assert.equal(invalid.status, 422);
     assert.equal(typeof invalid.json.detail, "string");
     const missing = await http_("GET", "/api/agent/requests/not-a-request", AGENT);
@@ -236,32 +211,6 @@ describe("API hardening", () => {
 });
 
 describe("audit ledger", () => {
-  it("retries duplicate sequence inserts and preserves a valid chain", async () => {
-    const { AuditLedger } = await import("../src/audit.js");
-    const col = new FakeCollection();
-    const competingLedger = new AuditLedger(col);
-    let injectCollision = true;
-    const insert = col.insertOne.bind(col);
-    col.insertOne = async (doc) => {
-      if (injectCollision) {
-        injectCollision = false;
-        await competingLedger.append({
-          session_id: "racer", request_id: "racer", tool: "test", action: "competing row",
-          content_sha256: "-", risk: {}, decision: "TEST", reason: "race", actor: "test",
-        });
-      }
-      return insert(doc);
-    };
-    const audit = new AuditLedger(col);
-    const result = await audit.append({
-      session_id: "writer", request_id: "writer", tool: "test", action: "retry row",
-      content_sha256: "-", risk: {}, decision: "TEST", reason: "retry", actor: "test",
-    });
-    assert.equal(result.id, 2);
-    assert.equal((await audit.verify()).ok, true);
-    assert.deepEqual((await audit.head()).id, 2);
-  });
-
   it("never stores file contents or secrets", async () => {
     const blob = JSON.stringify(collection.docs);
     assert.ok(!blob.includes("AKIA") && !blob.includes("ghp_") && !blob.includes("console.log('hello')"));

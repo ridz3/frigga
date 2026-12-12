@@ -18,7 +18,7 @@ agentgate/
 │   ├── src/               config, canonicalizer, gate, scorer, secretsScan, audit, approvals, executor, server, index
 │   ├── policies/          default.json (deterministic policy, hash-checked on every call)
 │   ├── scripts/           initEnv.js, demoAgent.js, mongo-append-only.js
-│   ├── test/              56 tests: escapes, obfuscation, secrets, approvals, TOCTOU, audit tamper
+│   ├── test/              Backend tests: gate, API responses, approvals, TOCTOU, audit behavior
 │   └── package.json       <- backend "requirements"
 ├── frontend/              React + Vite console (no third-party requests)
 │   └── package.json       <- frontend "requirements"
@@ -49,6 +49,8 @@ npm run demo                  # terminal 3: 15 attacks and edits; risky ones app
 
 macOS/Linux is identical; use `export AGENTGATE_AGENT_TOKEN=...`. Run tests with `npm test`
 (they need no MongoDB; they use an in-memory stand-in for the collection).
+The tests exercise API routes through an in-process HTTP server and simulate ledger
+operations; they do not verify integration with a real MongoDB server.
 
 ## Pointing a real agent at it
 
