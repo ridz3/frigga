@@ -4,9 +4,18 @@
 import crypto from "node:crypto";
 import * as config from "./config.js";
 
+const MAX_TERMINAL_REQUESTS = 100;
+
 export class ApprovalStore {
   #items = new Map();
   #expired = [];
+
+  #prune() {
+    const terminal = [...this.#items.values()]
+      .filter((r) => r.status !== "pending")
+      .sort((a, b) => (b.decided_at ?? b.created) - (a.decided_at ?? a.created));
+    for (const r of terminal.slice(MAX_TERMINAL_REQUESTS)) this.#items.delete(r.id);
+  }
 
   #expire() {
     const now = Date.now() / 1000;
@@ -16,6 +25,7 @@ export class ApprovalStore {
         this.#expired.push(r);
       }
     }
+    this.#prune();
   }
 
   add({ session_id, tool, params, payload_sha256, display, risk, reasons, trace }) {
@@ -42,7 +52,7 @@ export class ApprovalStore {
     };
   }
 
-  drainExpired() { const out = this.#expired; this.#expired = []; return out; }
+  drainExpired() { const out = this.#expired; this.#expired = []; this.#prune(); return out; }
 
   /** What the console sees. `params` (file contents) is deliberately never included. */
   static publicView(r, includeDisplay = true) {

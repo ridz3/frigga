@@ -124,6 +124,7 @@ export function createApp({ ledger, store = new ApprovalStore(), gate = gateModu
         reqItem = store.add({ session_id: call.session_id, tool: call.tool, params, payload_sha256: d.payload_sha256,
           display: d.display, risk: d.risk, reasons: d.reasons, trace: d.trace });
       } catch { throw httpError(503, "approval queue is full"); }
+      await flushExpired();
       await log(reqItem.id, call.session_id, call.tool, d.action, d.payload_sha256, d.risk, "PENDING_APPROVAL", reason, "policy");
       return res.json({ request_id: reqItem.id, status: "pending_approval", reasons: d.reasons, risk: d.risk, expires_in: config.APPROVAL_TTL_SECONDS });
     }
