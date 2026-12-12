@@ -11,7 +11,7 @@ recorded in a tamper-evident, hash-chained audit ledger in MongoDB.
 > Built for a hackathon-style challenge on agentic governance. The core idea: *approve the action that will
 > actually run, not just the plan.*
 
-![Approval queue](docs/screenshots/approvals.png)
+![Approval queue](approvals.png)
 
 ---
 
