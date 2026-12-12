@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { ADMIN, AGENT, admin, call, closeServer, collection, config, http_, ledger, rawHostRequest, store } from "./helpers.js";
+import { verifyAppendOnlyPrivileges } from "../src/audit.js";
 
 const ws = config.WORKSPACE_ROOT;
 const fake = (prefix, body) => prefix + body;   // build secret-looking strings at runtime
@@ -171,6 +172,53 @@ describe("API hardening", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     assert.equal(res.headers.get("access-control-allow-origin"), null);
     assert.equal(res.headers.get("x-powered-by"), null);
+  });
+});
+
+describe("admin diagnostics", () => {
+  const privileges = (actions = ["find", "insert"], resource = { db: "agentgate", collection: "audit" }) => ({
+    authInfo: {
+      authenticatedUserRoles: [{ role: "auditAppendOnly", db: "agentgate" }],
+      authenticatedUserPrivileges: [{ resource, actions }],
+    },
+  });
+
+  it("verifies only the exact append-only role and effective collection privileges", () => {
+    assert.deepEqual(verifyAppendOnlyPrivileges(privileges(), "agentgate", "audit"),
+      { verified: true, status: "verified" });
+    assert.equal(verifyAppendOnlyPrivileges(privileges(["find", "insert", "update"]), "agentgate", "audit").verified, false);
+    assert.equal(verifyAppendOnlyPrivileges(privileges(["find", "insert"], { db: "agentgate", collection: "" }), "agentgate", "audit").verified, false);
+    assert.equal(verifyAppendOnlyPrivileges({
+      authInfo: { ...privileges().authInfo, authenticatedUserRoles: [{ role: "readWrite", db: "agentgate" }] },
+    }, "agentgate", "audit").verified, false);
+  });
+
+  it("reports unavailable metadata as unverified and exposes diagnostics only to admins", async () => {
+    const unauthenticated = await http_("GET", "/api/admin/diagnostics");
+    assert.equal(unauthenticated.status, 401);
+
+    const response = await admin("GET", "/api/admin/diagnostics");
+    assert.equal(response.status, 200);
+    assert.equal(response.json.policy_sha256.length, 64);
+    assert.match(response.json.isolation.label, /^(Strong: bubblewrap|Weak: native )/);
+    assert.deepEqual(response.json.mongodb_append_only, { verified: false, status: "unavailable" });
+    assert.equal(JSON.stringify(response.json).includes("authenticatedUserRoles"), false);
+  });
+
+  it("reports verified append-only permissions without exposing MongoDB identity details", async () => {
+    collection.db.command = async () => privileges();
+    const response = await admin("GET", "/api/admin/diagnostics");
+    assert.deepEqual(response.json.mongodb_append_only, { verified: true, status: "verified" });
+    assert.ok(response.json.isolation.label);
+    assert.equal(response.json.policy_sha256.length, 64);
+    collection.db.command = async () => { throw new Error("MongoDB metadata unavailable in test harness"); };
+  });
+
+  it("reports MongoDB command failures as unavailable, not verified", async () => {
+    collection.db.command = async () => ({ authInfo: { authenticatedUserRoles: [], authenticatedUserPrivileges: [] } });
+    const response = await admin("GET", "/api/admin/diagnostics");
+    assert.deepEqual(response.json.mongodb_append_only, { verified: false, status: "unverified" });
+    collection.db.command = async () => { throw new Error("not permitted"); };
   });
 });
 

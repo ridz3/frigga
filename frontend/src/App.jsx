@@ -17,24 +17,37 @@ const NAV = [
 export default function App() {
   const [authed, setAuthed] = useState(false);
   const [status, setStatus] = useState(null);
+  const [diagnostics, setDiagnostics] = useState(null);
   const [view, setView] = useState("approvals");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const logout = useCallback(() => { setToken(null); setAuthed(false); setStatus(null); }, []);
+  const logout = useCallback(() => { setToken(null); setAuthed(false); setStatus(null); setDiagnostics(null); }, []);
   useEffect(() => setUnauthorizedHandler(() => { logout(); setError("Session ended. Enter the token again."); }), [logout]);
 
   const login = async (token) => {
     setBusy(true); setError("");
     setToken(token);
-    try { setStatus(await api("/admin/status")); setAuthed(true); }
+    try {
+      const [nextStatus, nextDiagnostics] = await Promise.all([
+        api("/admin/status"),
+        api("/admin/diagnostics"),
+      ]);
+      setStatus(nextStatus);
+      setDiagnostics(nextDiagnostics);
+      setAuthed(true);
+    }
     catch (e) { setToken(null); setError(e.status === 401 ? "That token was not accepted." : e.message || "Cannot reach the backend on 127.0.0.1:8000."); }
     finally { setBusy(false); }
   };
 
   useEffect(() => {
     if (!authed) return;
-    const t = setInterval(() => api("/admin/status").then(setStatus).catch(() => {}), 5000);
+    const t = setInterval(() => {
+      Promise.all([api("/admin/status"), api("/admin/diagnostics")])
+        .then(([nextStatus, nextDiagnostics]) => { setStatus(nextStatus); setDiagnostics(nextDiagnostics); })
+        .catch(() => {});
+    }, 5000);
     return () => clearInterval(t);
   }, [authed]);
 
@@ -68,6 +81,24 @@ export default function App() {
         </div>
       </nav>
       <main className="main">
+        <header className="runtime-header" aria-label="Runtime diagnostics">
+          <div className={`iso ${diagnostics?.isolation?.strength ?? "weak"}`}
+            title={diagnostics?.isolation?.detail ?? "Runtime diagnostics unavailable"}>
+            <strong>{diagnostics?.isolation?.label ?? "Isolation status unavailable"}</strong>
+          </div>
+          <div className="runtime-item">
+            <span className="small muted">Policy SHA-256</span>
+            {diagnostics?.policy_sha256
+              ? <code className="runtime-hash" title={diagnostics.policy_sha256}>{diagnostics.policy_sha256}</code>
+              : <strong>Unavailable</strong>}
+          </div>
+          <div className={`runtime-item role-status ${diagnostics?.mongodb_append_only?.verified ? "verified" : "unverified"}`}>
+            <span className="small muted">MongoDB audit role</span>
+            <strong>{diagnostics?.mongodb_append_only?.verified
+              ? "Append-only verified"
+              : diagnostics?.mongodb_append_only?.status === "unverified" ? "Unverified" : "Verification unavailable"}</strong>
+          </div>
+        </header>
         {iso?.strength === "weak" && view === "approvals" && (
           <div className="banner warn">
             This machine has no kernel sandbox, so approved commands run with limited isolation. Run the backend under WSL2 or Linux with bubblewrap installed for strong isolation.

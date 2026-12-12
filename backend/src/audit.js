@@ -9,6 +9,23 @@ import { canon, sha256 } from "./util.js";
 export const GENESIS = "0".repeat(64);
 const HASHED = ["seq", "ts", "session_id", "request_id", "tool", "action", "content_sha256", "risk_json", "decision", "reason", "actor"];
 
+export function verifyAppendOnlyPrivileges(status, database, collection) {
+  const auth = status?.authInfo;
+  const roleAssigned = auth?.authenticatedUserRoles?.some((role) =>
+    role.role === "auditAppendOnly" && role.db === database);
+  if (!roleAssigned || !Array.isArray(auth.authenticatedUserPrivileges)) {
+    return { verified: false, status: "unverified" };
+  }
+  const privileges = auth.authenticatedUserPrivileges;
+  const expectedActions = ["find", "insert"];
+  const exact = privileges.length === 1 &&
+    privileges[0].resource?.db === database &&
+    privileges[0].resource?.collection === collection &&
+    Array.isArray(privileges[0].actions) &&
+    [...privileges[0].actions].sort().join(",") === expectedActions.join(",");
+  return { verified: exact, status: exact ? "verified" : "unverified" };
+}
+
 const hashRow = (prev, payload) => sha256(prev + canon(payload));
 const publicRow = (d) => {
   const { _id, risk_json, seq, ...rest } = d;
@@ -80,5 +97,17 @@ export class AuditLedger {
       checked++;
     }
     return { ok: true, checked, broken_at_id: null, head: prev };
+  }
+
+  async verifyAppendOnlyRole(database, collection) {
+    try {
+      if (!this.col.db || this.col.db.databaseName !== database || typeof this.col.db.command !== "function") {
+        return { verified: false, status: "unavailable" };
+      }
+      const status = await this.col.db.command({ connectionStatus: 1, showPrivileges: true });
+      return verifyAppendOnlyPrivileges(status, database, collection);
+    } catch {
+      return { verified: false, status: "unavailable" };
+    }
   }
 }

@@ -75,6 +75,12 @@ label.check input { width: auto; }
 .iso.strong { background: var(--good-bg); color: var(--good); }
 .iso.weak { background: var(--warn-bg); color: var(--warn); }
 .main { overflow: auto; padding: 1.2rem 1.4rem; min-width: 0; }
+.runtime-header { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: .65rem .8rem; margin-bottom: 1rem; }
+.runtime-header .iso { padding: .4rem .65rem; }
+.runtime-item { display: grid; gap: .15rem; min-width: 0; }
+.runtime-hash { overflow-wrap: anywhere; font-size: .75rem; }
+.role-status.verified strong { color: var(--good); }
+.role-status.unverified strong { color: var(--warn); }
 
 /* ---------- layout pieces ---------- */
 .split { display: grid; grid-template-columns: minmax(16rem, 22rem) 1fr; gap: 1.2rem; align-items: start; }
