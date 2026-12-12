@@ -158,9 +158,6 @@ TLS checks, unpinned installs) are waiting in **Approvals**.
 
 **Connect a real agent through MCP**
 
-```bash
-AGENTGATE_AGENT_TOKEN=<agent token> npm run mcp
-```
 
 or register `npm --prefix /path/to/agentgate run mcp` as a stdio server in your MCP client, with the agent
 token in its environment. Disable the agent's own shell and file tools so AgentGate is its only way to act.
@@ -232,10 +229,6 @@ Also: HTTP response-shape tests and simulated duplicate-sequence hash-chain reco
 
 ## Security notes and limitations
 
-AgentGate is defence in depth for a prototype, not a guarantee. See [`SECURITY.md`](SECURITY.md). Key points:
-the gate only works if it is the agent's **only** way to act; native Windows/macOS has weak isolation; the
-blast-radius scorer is rule-based and should be treated as a tripwire for human review; the approval queue is
-in memory and is lost on restart; and a default local MongoDB is trusted unless you enable authorization and
-the append-only user.
+
 
 

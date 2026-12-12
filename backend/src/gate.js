@@ -11,6 +11,7 @@ import * as executor from "./executor.js";
 import { ExecError } from "./executor.js";
 import { getPolicy, PolicyTampered } from "./policy.js";
 import * as scorer from "./scorer.js";
+import { applySemanticRisk } from "./semanticRisk.js";
 import * as secrets from "./secretsScan.js";
 import { ParseError, PathError, isWithin, looksLikePath, norm, parseCommand, pathClass, rel, resolvePath } from "./canonicalizer.js";
 import { canon, sha256 } from "./util.js";
@@ -357,6 +358,31 @@ export function evaluate(tool, params, { dry_run = false } = {}) {
     const reason = e instanceof PolicyTampered ? e.message : `internal error (${e?.name ?? "Error"}); failing closed`;
     return { decision: "DENY", reasons: [reason], risk: emptyRisk(), trace: [{ stage: S5, outcome: "deny", detail: reason }],
       display: {}, action: `${tool} (blocked)`, payload_sha256: sha256(canon({ err: reason })), plan: null };
+  }
+}
+
+export async function evaluateWithSemanticRisk(tool, params) {
+  const decision = evaluate(tool, params);
+  if (decision.decision !== "ALLOW") return decision;
+  try {
+    const policy = getPolicy();
+    return await applySemanticRisk(decision, {
+      tool,
+      endpoint: config.SEMANTIC_RISK_URL,
+      timeoutMs: config.SEMANTIC_RISK_TIMEOUT_MS,
+      grayZoneMin: policy.semantic_risk.gray_zone_min,
+      grayZoneMax: policy.semantic_risk.gray_zone_max,
+    });
+  } catch {
+    decision.decision = "REQUIRE_APPROVAL";
+    const reason = "semantic risk evaluation failed; human approval required";
+    decision.reasons.push(reason);
+    const decisionStage = decision.trace.findLast((entry) => entry.stage === S5);
+    if (decisionStage) {
+      decisionStage.outcome = "require_approval";
+      decisionStage.detail = reason;
+    }
+    return decision;
   }
 }
 

@@ -46,6 +46,8 @@ export const MONGODB_DB = process.env.MONGODB_DB || "agentgate";
 export const AUDIT_COLLECTION = "audit";
 
 export const RISK_THRESHOLD = int("AGENTGATE_RISK_THRESHOLD", 7, 1, 10);
+export const SEMANTIC_RISK_URL = (process.env.AGENTGATE_SEMANTIC_RISK_URL ?? "").trim();
+export const SEMANTIC_RISK_TIMEOUT_MS = int("AGENTGATE_SEMANTIC_RISK_TIMEOUT_MS", 1500, 100, 10_000);
 export const APPROVAL_TTL_SECONDS = int("AGENTGATE_APPROVAL_TTL", 300, 30, 3600);
 export const COMMAND_TIMEOUT_SECONDS = int("AGENTGATE_COMMAND_TIMEOUT", 30, 1, 300);
 export const RATE_LIMIT_PER_MINUTE = int("AGENTGATE_RATE_LIMIT", 120, 10, 1000);
