@@ -243,6 +243,4 @@ blast-radius scorer is rule-based and should be treated as a tripwire for human 
 in memory and is lost on restart; and a default local MongoDB is trusted unless you enable authorization and
 the append-only user.
 
-## License
 
-MIT (add a `LICENSE` file before publishing).
